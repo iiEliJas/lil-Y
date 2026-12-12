@@ -94,6 +94,16 @@ config fields. It was tested at 100M proxy tokens (1.4577 BPB versus 1.4567 for
 the MHA control) and not run at final scale. The submitted variant is Muon with
 the supplied MHA shape.
 
+## Tests and bug demonstration
+
+The three student tests, what each catches and misses, and the bug demonstration
+with its failing and passing outputs are in [`docs/tests.md`](docs/tests.md).
+Run them with:
+
+```sh
+python -m pytest tests -q
+```
+
 ## Sources
 
 Course assignment and setup notes; Keller Jordan's Muon; Moonlight
