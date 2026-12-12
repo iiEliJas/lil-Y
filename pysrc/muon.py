@@ -32,8 +32,8 @@ def newton_schulz(matrix, steps=5, eps=1e-7):
     X = matrix.float()
     X = X / (X.norm() + eps)
 
-    # Iterating on the smaller dimension keeps X @ X.T cheap: for a tall
-    # matrix [rows, cols] with rows > cols, work with its transpose instead.
+    # Iterating on the smaller dimension keeps X @ X.T cheap:
+    # for a tall matrix where rows > cols we just use its transpose
     transposed = X.shape[0] > X.shape[1]
     if transposed:
         X = X.mT
@@ -86,13 +86,12 @@ def _orthogonalize(matrix, steps, eps, split):
 class Muon(torch.optim.Optimizer):
     """Muon: Nesterov momentum followed by Newton-Schulz orthogonalization.
 
-    Only 2D parameters belong here. The tied embedding, the RMSNorm weights and
-    any bias stay with AdamW, which the trainer builds separately.
+    Only 2D parameters belong here. So no tied embedding, RMSNorm weights and
+    any bias.
 
     `split=3` treats a fused [3C, C] qkv weight as three [C, C] matrices and
-    orthogonalizes each separately, as SPEC section 6 requires. The update scale
-    is then computed from the [C, C] block shape, not from [3C, C]. A sequence
-    such as `(C, K*D, K*D)` does the same for the unequal blocks of a GQA qkv.
+    orthogonalizes each separately. The update scale
+    is then computed from the [C, C] block shape, not from [3C, C].
     """
 
     def __init__(
