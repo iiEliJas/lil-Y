@@ -1,0 +1,135 @@
+\documentclass[10pt]{article}
+\usepackage[a4paper,margin=2cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage[hidelinks]{hyperref}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{3pt}
+\title{%
+ lil-Y: Muon versus AdamW for a 28M-parameter GPT
+}
+\author{iiEliJas \and Lilly}
+\date{8 December 2026}
+
+\begin{document}
+\maketitle
+\vspace{-0.7cm}
+
+\section*{Setup}
+I trained a 28M-parameter GPT on the course data: 8 layers, width
+512, 8 heads, context 512, SwiGLU feed-forward hidden size 1408, tied
+embeddings, and a 4,096-token BPE vocabulary. The model has 27,795,968
+parameters. Training used batch 32, 30,518 steps (500,006,912 tokens), linear
+warmup for 500 steps then cosine decay to 10\% of the peak, weight decay 0.1,
+gradient clipping at norm 1.0, seed 0, and float32 on one RTX 2080 Ti.
+
+The split is document-level with validation fraction 0.01 and seed 0, giving
+535,601 training documents and 5,440 validation documents (456,968,855 and
+4,507,188 tokens). One percent keeps about 4.5M validation tokens
+while leaving 99\% of the documents for training. Seed 0 makes the result reproducible.
+I think the 1 percent split is quite commom at this scale (and it also looked quite good to me)
+so i used it. Of couse one could try to use even less (like 0.005) but i dont think
+it would have made that much of a difference (though one can never say until he tried it out).
+
+\section*{Modification: Muon Optimizer}
+The implementation uses a hybrid Muon with AdamW optimizer.
+Muon optimizes the 2d weight matrices of the hidden layers, while the embedding and
+the norm vectors stay on AdamW. Muon is momentum SGD that it then orthogonalised \cite{jordan2024muon}:
+\begin{equation}
+M_t = \mu M_{t-1} + G_t, \qquad O_t = UV^\top \ \text{ for } \ M_t = U\Sigma V^\top
+\end{equation}
+$O_t$ is then scaled to match AdamWs RMS and subtracted from the weight:
+\begin{equation}
+W_t = W_{t-1} - \eta\,\kappa\,O_t, \qquad \kappa = 0.2\sqrt{\max(m,n)}
+\end{equation}
+The implementation approximates $O_t$ with five Newton--Schulz iterations in float32,
+which are just matrix products \cite{jordan2024muon,amsel2025polar}. For the scale $\kappa$ and the
+decoupled weight decay i followed Moonlight \cite{liu2025moonlight}. The fused
+\texttt{qkv} weight is split into Q, K and V, and \texttt{out}, \texttt{gate},
+\texttt{up} and \texttt{down} are optimised as separate matrices. Muon uses
+Nesterov momentum 0.95 and a peak learning rate of $4\times10^{-3}$ and the AdamW
+part also uses $4\times10^{-3}$.
+
+\textbf{Expected effect.} Every direction of a weight matrix takes a step
+of the same size. AdamW scales each coordinate by its own history, so its
+update is often really low-rank: so a few strong directions take most of the step
+and the rare ones barely move \cite{jordan2024muon}. The proxy experiments
+tested this before the final runs: at 100M tokens the best tuned AdamW reached
+1.4831 BPB and the best Muon setting 1.4567. At 300M tokens the gap was
+0.0170 BPB with bf16 and 0.0269 with float32. Three AdamW seeds at 300M gave a
+0.0039 BPB range, so the bf16 gap was $\sim 4\times$ the seed spread. Reported
+speedups over tuned AdamW shrink as models grow \cite{wen2025fantastic}.
+
+\section*{Results}
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{@{}lrrrrrl@{}}
+\toprule
+Model & Vocab & Params & Tokens & Best BPB & Runtime & Device \\
+\midrule
+Baseline (AdamW $10^{-3}$) & 4,096 & 27,795,968 & 500,006,912 & 1.3446 & 6:32:12 & 1$\times$ RTX 2080 Ti, fp32 \\
+Variant (Muon $4\times10^{-3}$) & 4,096 & 27,795,968 & 500,006,912 & 1.3318 & 5:03:27 & 1$\times$ RTX 2080 Ti, fp32 \\
+\bottomrule
+\end{tabular}
+\caption{Final runs. Runtime is the full elapsed time, including
+evaluation. Best BPB is the last validation point (step 30,518).}
+\end{table}
+
+The Muon variant reached 1.3318 BPB against 1.3446 for the supplied AdamW
+baseline, a gain of 0.0128 BPB (0.95\% relative). That is about 3.3 times the
+300M AdamW seed range. The gain is not monotone: Muon leads to step 5,000,
+AdamW leads from 6,000 to 24,000, and Muon retakes the lead at 25,000 and wins
+at the end. Both models were still improving at the last evaluation.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{figures/final-loss.png}
+\caption{Training loss (200-step moving average) and validation loss/BPB for
+the two final runs, evaluated every 1,000 steps.}
+\end{figure}
+
+I also tried to implemented grouped-query attention (GQA) with matched parameters and
+tested it at 100M proxy tokens (the config i used for this is in the \texttt{configs/} folder):
+the MHA control reached 1.4567 BPB and GQA with
+a wider FFN reached 1.4577. GQA was 0.0010 BPB worse and behind at
+every evaluation, but the difference is inside the seed noise. I decided not to run it at final scale.
+The code remains inside repo.
+
+\section*{Conclusion}
+Muon gave a small but real improvement on the final run: 0.0128 BPB, so 
+larger than the AdamW seed spreading. But the effect is modest and non-monotone, 
+and both models were still improving when the fixed budget ended. From what i found is 
+Muon better at a larger chinchilla scale (so more than 20 tokens per parameter).
+
+\section*{Agent use and sources}
+An AI agent helped with implementation, sweep automation, plotting and the
+submission package. I made the design decisions,
+reviewed and wrote some of the code and tests, and chose the two submitted runs.
+Optimizer sources are cited in the bibliography; I also used the course
+assignment and setup notes, the PyTorch documentation and the GSC cluster
+documentation.
+
+\begin{thebibliography}{9}
+\small
+\bibitem{jordan2024muon} K.~Jordan, Y.~Jin, V.~Boza, J.~You, F.~Cesista,
+L.~Newhouse and J.~Bernstein. \emph{Muon: An optimizer for hidden layers in
+neural networks}. Blog, 2024.
+\url{https://kellerjordan.github.io/posts/muon/}
+
+\bibitem{liu2025moonlight} J.~Liu et al. \emph{Muon is Scalable for LLM
+Training}. arXiv:2502.16982, 2025.
+
+\bibitem{amsel2025polar} N.~Amsel, D.~Persson, C.~Musco and R.~M.~Gower.
+\emph{The Polar Express: Optimal Matrix Sign Methods and Their Application to
+the Muon Algorithm}. arXiv:2505.16932, 2025.
+
+\bibitem{wen2025fantastic} K.~Wen, D.~Hall, T.~Ma and P.~Liang.
+\emph{Fantastic Pretraining Optimizers and Where to Find Them}.
+arXiv:2509.02046, 2025.
+\end{thebibliography}
+
+\end{document}

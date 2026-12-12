@@ -1,0 +1,18 @@
+{
+  "steps": 6104,
+  "batch_size": 32,
+  "lr": 0.004,
+  "warmup": 500,
+  "weight_decay": 0.1,
+  "eval_every": 1000,
+  "seed": 0,
+  "context": 512,
+  "layers": 8,
+  "heads": 6,
+  "width": 384,
+  "kv_heads": 3,
+  "ffn_hidden": 1152,
+  "activation": "silu",
+  "optimizer": "muon",
+  "muon_lr": 0.004
+}
